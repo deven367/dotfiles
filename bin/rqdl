@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Single-line progress wrapper around `rqbit download -e`.
+# Usage: rqdl [rqbit download options] <magnet|torrent|url>...
+
+RUST_LOG="${RUST_LOG:-rqbit=info,error}" rqbit download -e "$@" 2>&1 | awk '
+  {
+    clean = $0
+    gsub(/\033\[[0-9;]*m/, "", clean)
+  }
+  clean ~ /INFO rqbit: \[[0-9]+\](:| initializing)/ {
+    sub(/.*INFO rqbit: /, "", clean)
+    printf "\r\033[K%s", clean
+    fflush()
+    in_prog = 1
+    next
+  }
+  {
+    if (in_prog) { printf "\n"; in_prog = 0 }
+    print
+    fflush()
+  }
+  END { if (in_prog) printf "\n" }
+'
+exit "${PIPESTATUS[0]}"
