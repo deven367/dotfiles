@@ -24,8 +24,9 @@ git clone --branch bigred200 https://github.com/deven367/dotfiles
 ```
 
 Existing regular files and directories are backed up beside their original
-paths with a `.pre-dotfiles.bak` suffix. Fill in `~/.secrets` and use
-`with-secrets <cmd> [args...]` to pass credentials to an individual command.
+paths with a `.pre-dotfiles.bak` suffix. Fill in `~/.secrets` (non-empty keys are loaded automatically by `~/.env.sh`
+in both interactive and non-interactive shells without exporting empty entries;
+use `SECRETS_FILE=... with-secrets <cmd>` for alternate secret files).
 `.env.sh` sets `UV_PROJECT_ENVIRONMENT=.venv-BigRed200` so checkouts on shared
 storage do not share virtualenvs across clusters (existing `.venv` directories
 remain untouched). Open a new shell to pick up the linked configuration.

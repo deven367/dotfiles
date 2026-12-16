@@ -40,8 +40,8 @@ fi
 command -v zoxide >/dev/null 2>&1 && eval "$(zoxide init bash)"
 [ -t 0 ] && [ -r "$HOME/.fzf.bash" ] && . "$HOME/.fzf.bash"
 
-# Use with-secrets for individual commands. Slurm's default --export=ALL
-# passes the interactive shell's exported variables to jobs.
+# Non-empty keys from ~/.secrets are loaded in ~/.env.sh for all shells.
+# Use with-secrets for alternate SECRETS_FILE overrides.
 if [ -r "$HOME/.bashrc.local" ]; then
     . "$HOME/.bashrc.local"
 fi
