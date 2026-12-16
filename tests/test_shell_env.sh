@@ -112,7 +112,7 @@ ln -s "$repo_dir/.bashrc" "$test_home/.bashrc"
 ln -s "$repo_dir/.bash_profile" "$test_home/.bash_profile"
 ln -s "$repo_dir/.bash_aliases" "$test_home/.bash_aliases"
 printf 'interactive_count=$(( ${interactive_count:-0} + 1 ))\n' > "$test_home/.bashrc.local"
-printf 'export UNEXPECTED_SECRETS=yes\n' > "$test_home/.secrets"
+printf 'export LOADED_SECRET="from-file"\nEMPTY_SECRET=""\nEMPTY_SECRET2=\n' > "$test_home/.secrets"
 printf 'export UNEXPECTED_MODULES=yes\n' > "$test_home/.modules"
 cat > "$test_home/.local/bin/zoxide" <<'MOCK'
 #!/bin/sh
@@ -146,7 +146,8 @@ check_quiet '.bashrc prepares non-interactive Bash without interactive init' \
         test -n "${SITE_BASH_ENV:-}"
         declare -F module >/dev/null
         test -z "${__RC_DONE+x}${interactive_count+x}${zoxide_count+x}"
-        test -z "${UNEXPECTED_SECRETS+x}${UNEXPECTED_MODULES+x}"
+        test "$LOADED_SECRET" = from-file
+        test -z "${EMPTY_SECRET+x}${EMPTY_SECRET2+x}${UNEXPECTED_MODULES+x}"
     ' bash "$tmp_dir/lmod.bash"
 
 if ! run_clean "$bash_exe" --noprofile --norc -ic '
@@ -156,13 +157,19 @@ if ! run_clean "$bash_exe" --noprofile --norc -ic '
         . "$HOME/.bashrc" &&
         [[ $interactive_count == 2 ]] &&
         alias jobs >/dev/null &&
-        [[ -z ${UNEXPECTED_SECRETS+x}${UNEXPECTED_MODULES+x} ]] &&
+        [[ $LOADED_SECRET == from-file && -z ${EMPTY_SECRET+x}${EMPTY_SECRET2+x}${UNEXPECTED_MODULES+x} ]] &&
         bash -c '\''test -z "${__RC_DONE+x}"'\''
 ' </dev/null >"$tmp_dir/interactive.log" 2>&1; then
     cat "$tmp_dir/interactive.log" >&2
     fail 'interactive Bash init, double-source guard, or manual reload'
 fi
 printf '.bashrc interactive init runs once on login double-source and allows manual reload\n'
+check_quiet '.env.sh loads non-empty secrets, skips empty ones, and respects caller overrides' \
+    env LOADED_SECRET=caller-override "$sh_exe" -eu -c '
+        . "$HOME/.env.sh"
+        test "$LOADED_SECRET" = caller-override
+        test -z "${EMPTY_SECRET+x}${EMPTY_SECRET2+x}${_sline+x}${_skey+x}${_sval+x}${_scur+x}"
+    '
 
 secret_wrapper="$repo_dir/bin/with-secrets"
 if run_clean "$secret_wrapper" >"$tmp_dir/stdout" 2>"$tmp_dir/stderr"; then
@@ -197,7 +204,7 @@ run_clean env SECRETS_FILE="$tmp_dir/secrets" "$secret_wrapper" "$sh_exe" -eu -c
     test "$CRLF_KEY" = "crlf val"
     test "$LITERAL" = "$1"
     test "$2" = "second argument"
-    test -z "${EMPTY+x}${EMPTY2+x}${EMPTY3+x}${UNEXPECTED_SECRETS+x}"
+    test -z "${EMPTY+x}${EMPTY2+x}${EMPTY3+x}${LOADED_SECRET+x}"
 ' sh '$(printf executed) & \backslash' 'second argument' 2>"$tmp_dir/with-secrets.err"
 grep -F 'with-secrets: skipping line' "$tmp_dir/with-secrets.err" >/dev/null ||
     fail 'with-secrets did not warn on malformed lines'
@@ -208,7 +215,7 @@ if run_clean env SECRETS_FILE="$tmp_dir" "$secret_wrapper" true 2>/dev/null; the
     fail 'with-secrets allowed directory SECRETS_FILE'
 fi
 check_quiet 'with-secrets uses the default file and executes the command' \
-    "$secret_wrapper" "$sh_exe" -eu -c 'test "$UNEXPECTED_SECRETS" = yes'
+    "$secret_wrapper" "$sh_exe" -eu -c 'test "$LOADED_SECRET" = from-file && test -z "${EMPTY_SECRET+x}"'
 printf 'with-secrets handles quoted, CR/trailing-space, empty, missing, and literal values\n'
 
 # Use a non-cluster home name so this test never writes to real scratch.

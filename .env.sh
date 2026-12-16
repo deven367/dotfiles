@@ -54,6 +54,42 @@ export UV_TOOL_DIR="${UV_TOOL_DIR:-$HOME/.local/share/uv/tools}"
 export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-.venv-$_cluster}"
 export HF_TOKEN_PATH="${HF_TOKEN_PATH:-$HOME/.cache/huggingface/token}"
 
+# Load non-empty keys from ~/.secrets into every shell (interactive + non-interactive)
+# without subprocess forks, code execution, or clobbering caller overrides.
+if [ -f "$HOME/.secrets" ] && [ -r "$HOME/.secrets" ]; then
+    while IFS= read -r _sline || [ -n "$_sline" ]; do
+        _sline=${_sline#"${_sline%%[![:blank:]]*}"}
+        case $_sline in
+            ''|'#'*) continue ;;
+            export[[:blank:]]*)
+                _sline=${_sline#export}
+                _sline=${_sline#"${_sline%%[![:blank:]]*}"}
+                ;;
+        esac
+        case $_sline in
+            *=*) ;;
+            *) continue ;;
+        esac
+        _skey=${_sline%%=*}
+        case $_skey in
+            ''|[!a-zA-Z_]*|*[!a-zA-Z0-9_]*) continue ;;
+        esac
+        _sval=${_sline#*=}
+        _sval=${_sval%"${_sval##*[![:blank:]]}"}
+        case $_sval in
+            \"*\"|\'*\')
+                _sval=${_sval#?}
+                _sval=${_sval%?}
+                ;;
+        esac
+        if [ -n "$_sval" ]; then
+            eval "_scur=\${$_skey:-}"
+            [ -n "$_scur" ] || export "$_skey=$_sval"
+        fi
+    done < "$HOME/.secrets"
+    unset _sline _skey _sval _scur
+fi
+
 [ -r "$HOME/.config/shell/host.sh" ] && . "$HOME/.config/shell/host.sh" >/dev/null 2>&1
 unset -f _path_prepend_missing _path_append_missing
 unset _cluster _cc
