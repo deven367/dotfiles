@@ -100,12 +100,12 @@ for cluster in Quartz BigRed200; do
             test "$TORCHINDUCTOR_CACHE_DIR" = "$cache/torchinductor"
             test "$CUDA_CACHE_PATH" = "$cache/cuda"
             test "$UV_LINK_MODE" = copy
-            test "$UV_PYTHON_PREFERENCE" = only-managed
+            test -z "${UV_PYTHON_PREFERENCE+x}"
             test "$UV_PYTHON_INSTALL_DIR" = "$HOME/.local/share/uv/python"
             test "$UV_TOOL_DIR" = "$HOME/.local/share/uv/tools"
             test "$UV_PROJECT_ENVIRONMENT" = ".venv-$2"
             test "$HF_TOKEN_PATH" = "$HOME/.cache/huggingface/token"
-            test -z "${TMPDIR+x}${_cluster+x}${_cc+x}${_lcache+x}${_lpy+x}${_lvenv+x}${_pydir+x}${_venv+x}${_jobtmp+x}"
+            test -z "${TMPDIR+x}${_cluster+x}${_cc+x}${_lcache+x}${_lpy+x}${_ltool+x}${_lvenv+x}${_pydir+x}${_tooldir+x}${_venv+x}${_jobtmp+x}${_v+x}${_cur+x}"
         ' sh "$repo_dir" "$cluster"
 
     check_quiet "$cluster SLURM_JOB_ID routes small-file caches and venv to /tmp (including inherited login env)" \
@@ -126,8 +126,29 @@ for cluster in Quartz BigRed200; do
             test "$CUDA_CACHE_PATH" = "$jobtmp/cache/cuda"
             test "$UV_PYTHON_PREFERENCE" = only-managed
             test "$UV_PYTHON_INSTALL_DIR" = "$jobtmp/uv-python"
+            test "$UV_TOOL_DIR" = "$jobtmp/uv-tools"
+            test "$UV_TOOL_BIN_DIR" = "$jobtmp/uv-bin"
             test "$UV_PROJECT_ENVIRONMENT" = "$jobtmp/venv"
-            test -z "${_cluster+x}${_cc+x}${_lcache+x}${_lpy+x}${_lvenv+x}${_pydir+x}${_venv+x}${_jobtmp+x}"
+            test -z "${_cluster+x}${_cc+x}${_lcache+x}${_lpy+x}${_ltool+x}${_lvenv+x}${_pydir+x}${_tooldir+x}${_venv+x}${_jobtmp+x}${_v+x}${_cur+x}"
+        ' sh "$repo_dir" "$cluster"
+
+    check_quiet "$cluster nested SLURM_JOB_ID 111 -> 222 resets old job paths but keeps current-job and custom paths" \
+        env HOME="$tmp_dir/$cluster" USER=demistry SLURM_JOB_ID=111 "$sh_exe" -eu -c '
+            . "$1/.env.sh"
+            export SLURM_JOB_ID=222
+            export UV_CACHE_DIR=/tmp/custom-override
+            . "$1/.env.sh"
+            jobtmp=/tmp/demistry-222
+            test "$UV_CACHE_DIR" = /tmp/custom-override
+            test "$TRITON_CACHE_DIR" = "$jobtmp/cache/triton"
+            test "$UV_PYTHON_INSTALL_DIR" = "$jobtmp/uv-python"
+            test "$UV_TOOL_DIR" = "$jobtmp/uv-tools"
+            test "$UV_TOOL_BIN_DIR" = "$jobtmp/uv-bin"
+            test "$UV_PROJECT_ENVIRONMENT" = "$jobtmp/venv"
+            # Current-job tmp-venv subpaths stay intact on re-source
+            export UV_PROJECT_ENVIRONMENT="$jobtmp/sh-999/venv"
+            . "$1/.env.sh"
+            test "$UV_PROJECT_ENVIRONMENT" = "$jobtmp/sh-999/venv"
         ' sh "$repo_dir" "$cluster"
 
     check_quiet "$cluster SLURM_JOB_ID still preserves explicit caller overrides" \
@@ -145,6 +166,81 @@ done
 "$bash_exe" -n "$repo_dir/.bash_aliases" || fail '.bash_aliases failed bash -n'
 if [ -n "${zsh_exe:-}" ]; then
     "$zsh_exe" -n "$repo_dir/.bash_aliases" || fail '.bash_aliases failed zsh -n'
+fi
+
+# Behavioral tests for tmp-venv (bash, plus zsh when available)
+mkdir -p "$tmp_dir/stub-bin" "$tmp_dir/stub-proj" "$tmp_dir/stub-empty"
+cat > "$tmp_dir/stub-bin/uv" <<'STUBUV'
+#!/bin/sh
+if [ "${1:-}" = venv ] && [ -x "$UV_PROJECT_ENVIRONMENT/bin/python" ]; then
+    exit 2
+fi
+mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
+printf '#!/bin/sh\n' > "$UV_PROJECT_ENVIRONMENT/bin/python"
+chmod +x "$UV_PROJECT_ENVIRONMENT/bin/python"
+printf 'export VIRTUAL_ENV="%s"\nexport STUB_ACTIVATED=yes\n' "$UV_PROJECT_ENVIRONMENT" > "$UV_PROJECT_ENVIRONMENT/bin/activate"
+STUBUV
+chmod +x "$tmp_dir/stub-bin/uv"
+: > "$tmp_dir/stub-proj/pyproject.toml"
+: > "$tmp_dir/stub-proj/uv.lock"
+
+test_tmp_venv_in_shell() {
+    local shell_name=$1 shell_exe=$2 setup_cmd=$3
+    local job_id="tv$$"
+    local job_root="/tmp/tvenvtest-${job_id}"
+    rm -rf -- "$job_root"
+    trap 'rm -rf -- "'"$job_root"'"' RETURN
+
+    # 1) Rejects running without SLURM_JOB_ID
+    if run_clean env USER=tvenvtest PATH="$tmp_dir/stub-bin:$test_path" "$shell_exe" -c "
+        $setup_cmd
+        . \"$repo_dir/.bash_aliases\"
+        tmp-venv
+    " >/dev/null 2>&1; then
+        fail "tmp-venv ($shell_name) succeeded without SLURM_JOB_ID"
+    fi
+
+    # 2) Survives function return, cleans up on shell exit, and tolerates rerun outside project
+    local out_root
+    out_root=$(run_clean env USER=tvenvtest SLURM_JOB_ID="$job_id" PATH="$tmp_dir/stub-bin:$test_path" "$shell_exe" -eu -c "
+        $setup_cmd
+        . \"$repo_dir/.bash_aliases\"
+        cd \"$tmp_dir/stub-proj\"
+        tmp-venv --locked
+        test \"\$STUB_ACTIVATED\" = yes
+        test \"\$UV_LINK_MODE\" = hardlink
+        test -d \"\$VIRTUAL_ENV\"
+        cd \"$tmp_dir/stub-empty\"
+        tmp-venv 2>/dev/null
+        tmp-venv 2>/dev/null
+        test -x \"\$VIRTUAL_ENV/bin/python\"
+        printf '%s\n' \"\${UV_PROJECT_ENVIRONMENT%/venv}\"
+    ")
+    [[ -n "$out_root" && ! -e "$out_root" ]] || fail "tmp-venv ($shell_name) did not clean up $out_root on exit"
+
+    # 3) Second shell exiting inside same job leaves first shell's venv intact
+    run_clean env USER=tvenvtest SLURM_JOB_ID="$job_id" PATH="$tmp_dir/stub-bin:$test_path" "$shell_exe" -eu -c "
+        $setup_cmd
+        . \"$repo_dir/.bash_aliases\"
+        cd \"$tmp_dir/stub-proj\"
+        tmp-venv
+        first_venv=\"\$VIRTUAL_ENV\"
+        \"$shell_exe\" -eu -c '
+            $setup_cmd
+            . \"$repo_dir/.bash_aliases\"
+            cd \"$tmp_dir/stub-proj\"
+            tmp-venv
+            test -d \"\$VIRTUAL_ENV\"
+        '
+        test -d \"\$first_venv\"
+    " || fail "tmp-venv ($shell_name) second shell clobbered first shell venv"
+    rm -rf -- "$job_root"
+    printf 'tmp-venv behavioral checks (%s): ok\n' "$shell_name"
+}
+
+test_tmp_venv_in_shell bash "$bash_exe" 'shopt -s expand_aliases'
+if [ -n "${zsh_exe:-}" ]; then
+    test_tmp_venv_in_shell zsh "$zsh_exe" 'setopt aliases'
 fi
 
 ln -s "$repo_dir/.bashrc" "$test_home/.bashrc"

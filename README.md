@@ -27,9 +27,13 @@ Existing regular files and directories are backed up beside their original
 paths with a `.pre-dotfiles.bak` suffix. Fill in `~/.secrets` (non-empty keys are loaded automatically by `~/.env.sh`
 in both interactive and non-interactive shells without exporting empty entries;
 use `SECRETS_FILE=... with-secrets <cmd>` for alternate secret files).
-`.env.sh` sets `UV_PROJECT_ENVIRONMENT=.venv-Quartz` so checkouts on shared
+`.env.sh` sets `UV_PROJECT_ENVIRONMENT=.venv-Quartz` on login nodes so checkouts on shared
 storage do not share virtualenvs across clusters (existing `.venv` directories
-remain untouched). Open a new shell to pick up the linked configuration.
+remain untouched). Inside Slurm jobs (`SLURM_JOB_ID` set), `.env.sh` automatically routes
+small-file caches, `UV_PYTHON_INSTALL_DIR`, `UV_TOOL_DIR`, and `UV_PROJECT_ENVIRONMENT` to
+`/tmp/$USER-$SLURM_JOB_ID` with `UV_PYTHON_PREFERENCE=only-managed` (one project per job;
+run `tmp-venv` in interactive shells, and add a `/tmp` cleanup trap in batch scripts).
+Open a new shell to pick up the linked configuration.
 
 ## Quartz interactive jobs
 
