@@ -39,6 +39,31 @@ intll8 ()  { salloc -p general -A cogneuroai --nodes=1 --tasks-per-node=10 --gre
 
 intlh2 ()  { salloc -p general -A cogneuroai --nodes=1 --tasks-per-node=10 --gres=gpu:H100:2 --mem=150GB --time=0${1}:00:00; }
 
+# Materialize and activate a uv venv in node-local /tmp (avoids Lustre/GPFS metadata stalls).
+# Usage: tmp-venv [extra uv sync/venv args...]
+tmp-venv () {
+  local root="/tmp/${USER:-demistry}-${SLURM_JOB_ID:-$$}"
+  mkdir -p "$root/cache"
+  export XDG_CACHE_HOME="$root/cache/xdg"
+  export UV_CACHE_DIR="$root/cache/uv"
+  export PIP_CACHE_DIR="$root/cache/pip"
+  export TRITON_CACHE_DIR="$root/cache/triton"
+  export TORCHINDUCTOR_CACHE_DIR="$root/cache/torchinductor"
+  export CUDA_CACHE_PATH="$root/cache/cuda"
+  export UV_PYTHON_PREFERENCE="${UV_PYTHON_PREFERENCE:-only-managed}"
+  export UV_PYTHON_INSTALL_DIR="$root/uv-python"
+  export UV_PROJECT_ENVIRONMENT="$root/venv"
+  trap 'rm -rf -- "'"$root"'"' EXIT
+  if [ -f pyproject.toml ] && [ -f uv.lock ]; then
+    uv sync --frozen "$@" || return $?
+  elif [ -f pyproject.toml ]; then
+    uv sync "$@" || return $?
+  else
+    uv venv "$@" "$UV_PROJECT_ENVIRONMENT" || return $?
+  fi
+  . "$UV_PROJECT_ENVIRONMENT/bin/activate"
+}
+
 function download-playlist() {
     if [[ -n "$1" ]]; then
         touch ./files.txt;

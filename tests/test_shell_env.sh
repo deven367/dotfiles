@@ -100,13 +100,52 @@ for cluster in Quartz BigRed200; do
             test "$TORCHINDUCTOR_CACHE_DIR" = "$cache/torchinductor"
             test "$CUDA_CACHE_PATH" = "$cache/cuda"
             test "$UV_LINK_MODE" = copy
+            test "$UV_PYTHON_PREFERENCE" = only-managed
             test "$UV_PYTHON_INSTALL_DIR" = "$HOME/.local/share/uv/python"
             test "$UV_TOOL_DIR" = "$HOME/.local/share/uv/tools"
             test "$UV_PROJECT_ENVIRONMENT" = ".venv-$2"
             test "$HF_TOKEN_PATH" = "$HOME/.cache/huggingface/token"
-            test -z "${TMPDIR+x}${_cluster+x}${_cc+x}"
+            test -z "${TMPDIR+x}${_cluster+x}${_cc+x}${_lcache+x}${_lpy+x}${_lvenv+x}${_pydir+x}${_venv+x}${_jobtmp+x}"
+        ' sh "$repo_dir" "$cluster"
+
+    check_quiet "$cluster SLURM_JOB_ID routes small-file caches and venv to /tmp (including inherited login env)" \
+        env HOME="$tmp_dir/$cluster" USER=demistry "$sh_exe" -eu -c '
+            # Simulate login-node env inherited via Slurm --export=ALL
+            . "$1/.env.sh"
+            export SLURM_JOB_ID=12345
+            . "$1/.env.sh"
+            scratch=/N/scratch/demistry
+            jobtmp=/tmp/demistry-12345
+            test "$HF_HOME" = "$scratch/.cache/huggingface"
+            test "$TORCH_HOME" = "$scratch/.cache/torch"
+            test "$XDG_CACHE_HOME" = "$jobtmp/cache/xdg"
+            test "$UV_CACHE_DIR" = "$jobtmp/cache/uv"
+            test "$PIP_CACHE_DIR" = "$jobtmp/cache/pip"
+            test "$TRITON_CACHE_DIR" = "$jobtmp/cache/triton"
+            test "$TORCHINDUCTOR_CACHE_DIR" = "$jobtmp/cache/torchinductor"
+            test "$CUDA_CACHE_PATH" = "$jobtmp/cache/cuda"
+            test "$UV_PYTHON_PREFERENCE" = only-managed
+            test "$UV_PYTHON_INSTALL_DIR" = "$jobtmp/uv-python"
+            test "$UV_PROJECT_ENVIRONMENT" = "$jobtmp/venv"
+            test -z "${_cluster+x}${_cc+x}${_lcache+x}${_lpy+x}${_lvenv+x}${_pydir+x}${_venv+x}${_jobtmp+x}"
+        ' sh "$repo_dir" "$cluster"
+
+    check_quiet "$cluster SLURM_JOB_ID still preserves explicit caller overrides" \
+        env HOME="$tmp_dir/$cluster" USER=demistry SLURM_JOB_ID=12345 \
+            UV_CACHE_DIR=/tmp/custom-uv UV_PROJECT_ENVIRONMENT=/tmp/custom-venv \
+            UV_PYTHON_PREFERENCE=system "$sh_exe" -eu -c '
+            . "$1/.env.sh"
+            test "$UV_CACHE_DIR" = /tmp/custom-uv
+            test "$UV_PROJECT_ENVIRONMENT" = /tmp/custom-venv
+            test "$UV_PYTHON_PREFERENCE" = system
+            test "$TRITON_CACHE_DIR" = /tmp/demistry-12345/cache/triton
         ' sh "$repo_dir" "$cluster"
 done
+
+"$bash_exe" -n "$repo_dir/.bash_aliases" || fail '.bash_aliases failed bash -n'
+if [ -n "${zsh_exe:-}" ]; then
+    "$zsh_exe" -n "$repo_dir/.bash_aliases" || fail '.bash_aliases failed zsh -n'
+fi
 
 ln -s "$repo_dir/.bashrc" "$test_home/.bashrc"
 ln -s "$repo_dir/.bash_profile" "$test_home/.bash_profile"
