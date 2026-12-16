@@ -1,39 +1,34 @@
 # dotfiles
 
-Personal setup for macOS (zsh + bash). Shell config, CLI scripts, and a
-bootstrap script. Everything in `~` is a symlink into this repo, so this
-repo is the single source of truth — edit here, commit, and the live
-files follow.
+Bash-first shell configuration and command-line tools for Big Red 200.
 
 ## Layout
 
 | Path | Role |
 |---|---|
-| `setup.sh` | interactive, idempotent bootstrap |
-| `.zshenv` | env for every zsh (sources `config/zsh/env.zsh`) |
-| `.zprofile` | login shells: brew shellenv, then re-applies `~/.pybin` |
-| `.env.sh` | `BASH_ENV` for non-interactive bash |
-| `config/zsh/env.zsh` | **shared environment** for zsh + bash: PATH (idempotent), tool flags, keys |
-| `.bash_aliases` | aliases/functions shared by zsh and bash |
-| `bin/` | CLI scripts (chat-*, helpers); `~/bin` symlinks here |
-| `.secrets.example` | template for `~/.secrets` — copy, fill, `chmod 600` |
-
-The Python default is the system interpreter: `~/.pybin` shims shadow
-Homebrew's `python3`/`pip3`. Keys live in `~/.secrets` (600), sourced by
-`env.zsh` for every shell.
+| `setup.sh` | Links the configs, backs up existing files, and prepares cache directories |
+| `.bash_profile`, `.bashrc` | Bash login and interactive startup |
+| `.env.sh` | Shared environment for Bash, Zsh, and POSIX sh |
+| `.zshenv`, `.zprofile`, `config/zsh/env.zsh` | Zsh startup and compatibility with the previous environment path |
+| `config/shell/host.sh` | Host-specific environment settings |
+| `.bash_aliases` | Aliases and functions shared by Bash and Zsh |
+| `bin/` | Command-line tools, including `with-secrets` |
+| `.secrets.example` | Template for `~/.secrets` |
 
 ## First-time setup
 
-Prerequisites: git, Homebrew (macOS). Keys are **never** in this repo.
-
 ```sh
 cd ~
-git clone https://github.com/deven367/dotfiles
-chmod +x dotfiles/setup.sh
-bash dotfiles/setup.sh
+git clone --branch bigred200 https://github.com/deven367/dotfiles
+./dotfiles/setup.sh --non-interactive
 ```
 
-Then: `vim ~/.secrets` (fill in keys, `chmod 600`), open a new shell.
+Existing regular files and directories are backed up beside their original
+paths with a `.pre-dotfiles.bak` suffix. Fill in `~/.secrets` and use
+`with-secrets <cmd> [args...]` to pass credentials to an individual command.
+`.env.sh` sets `UV_PROJECT_ENVIRONMENT=.venv-BigRed200` so checkouts on shared
+storage do not share virtualenvs across clusters (existing `.venv` directories
+remain untouched). Open a new shell to pick up the linked configuration.
 
 ## Secrets policy
 
