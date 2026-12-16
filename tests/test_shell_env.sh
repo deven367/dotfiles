@@ -8,7 +8,8 @@ test_path=/usr/bin:/bin
 bash_exe=$(command -v bash)
 sh_exe=$(command -v sh)
 test_home="$tmp_dir/Quartz"
-mkdir -p "$test_home/.local/bin" "$tmp_dir/BigRed200"
+mkdir -p "$test_home/.local/bin" "$test_home/.ssh" "$tmp_dir/BigRed200"
+: > "$test_home/.ssh/id_rsa"
 
 fail() {
     printf 'FAIL: %s\n' "$*" >&2
@@ -16,7 +17,7 @@ fail() {
 }
 
 run_clean() {
-    env -i HOME="$test_home" PATH="$test_path" SITE_BASH_ENV=/dev/null TERM=xterm "$@"
+    env -i HOME="$test_home" USER="${USER:-testuser}" PATH="$test_path" SITE_BASH_ENV=/dev/null TERM=xterm "$@"
 }
 
 check_quiet() {
