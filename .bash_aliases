@@ -24,6 +24,45 @@ intll8 ()  { salloc -p general -A cogneuroai --nodes=1 --tasks-per-node=10 --gre
 
 intlh2 ()  { salloc -p general -A cogneuroai --nodes=1 --tasks-per-node=10 --gres=gpu:H100:2 --mem=150GB --time=0${1}:00:00; }
 
+# Materialize and activate a uv venv in node-local /tmp (avoids Lustre/GPFS metadata stalls).
+# Usage: tmp-venv [extra uv sync/venv args...]
+tmp-venv () {
+  [ -n "${SLURM_JOB_ID:-}" ] || { echo "tmp-venv: run inside a Slurm job" >&2; return 1; }
+  local job="/tmp/${USER:-demistry}-${SLURM_JOB_ID}"
+  local root="$job/sh-$$"
+  mkdir -m 700 "$job" 2>/dev/null || { [ -O "$job" ] && [ ! -L "$job" ]; } || {
+    echo "tmp-venv: unsafe job tmp dir: $job" >&2
+    return 1
+  }
+  mkdir -p "$root/cache" || return 1
+  export XDG_CACHE_HOME="$root/cache/xdg"
+  export UV_CACHE_DIR="$root/cache/uv"
+  export PIP_CACHE_DIR="$root/cache/pip"
+  export TRITON_CACHE_DIR="$root/cache/triton"
+  export TORCHINDUCTOR_CACHE_DIR="$root/cache/torchinductor"
+  export CUDA_CACHE_PATH="$root/cache/cuda"
+  export UV_LINK_MODE=hardlink
+  export UV_PYTHON_PREFERENCE="${UV_PYTHON_PREFERENCE:-only-managed}"
+  export UV_PYTHON_INSTALL_DIR="$root/uv-python"
+  export UV_TOOL_DIR="$root/uv-tools"
+  export UV_TOOL_BIN_DIR="$root/uv-bin"
+  export UV_PROJECT_ENVIRONMENT="$root/venv"
+  [ -z "${ZSH_VERSION:-}" ] || setopt localoptions posixtraps
+  trap 'rm -rf -- "'"$root"'"' EXIT
+  if [ -f pyproject.toml ] && [ -f uv.lock ]; then
+    case " $* " in
+      *" --locked "*|*" --frozen "*) uv sync "$@" || return $? ;;
+      *) uv sync --frozen "$@" || return $? ;;
+    esac
+  elif [ -f pyproject.toml ]; then
+    uv sync "$@" || return $?
+  else
+    echo "tmp-venv: no pyproject.toml in $PWD; using bare venv" >&2
+    [ -x "$UV_PROJECT_ENVIRONMENT/bin/python" ] || uv venv "$@" "$UV_PROJECT_ENVIRONMENT" || return $?
+  fi
+  . "$UV_PROJECT_ENVIRONMENT/bin/activate"
+}
+
 function download-playlist() {
     if [[ -n "$1" ]]; then
         touch ./files.txt;
