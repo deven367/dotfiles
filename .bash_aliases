@@ -9,7 +9,7 @@ intq () {
   local partition="${1:-}" hours="${2:-}" gpus=1 expected=2
   local -a gpu_args=()
   case "$partition" in
-    h100-single|h100-debug)
+    h100-single|h100-debug|h100-interactive)
       gpus="${2:-}"
       hours="${3:-}"
       expected=3
