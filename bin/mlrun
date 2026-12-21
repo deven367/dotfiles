@@ -5,6 +5,7 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage: mlrun [options] [--] <command> [args...]    (global, or ./scripts/mlrun)
+       mlrun --clean | --clean-all | --remove [--yes]
 
 Runs <command> inside the uv project found by walking up from $PWD to the
 nearest uv.lock (or --project). On lair/quartz/bigred200
@@ -23,11 +24,18 @@ Options (must come before the command):
   --mem <size>       memory (default 64G)
   --time <h:mm:ss>   time limit (default 1:00:00)
   --partition <p>    partition (quartz: h100-debug, bigred200: gpu-debug)
+  --clean            wipe this project's venv first so it rebuilds from cache;
+                     alone: just wipe it (lair: via a tiny CPU job; local: .venv)
+  --clean-all        wipe every mlrun venv on a lair node (/scratch/local/$USER/venvs)
+  --remove, --uninstall
+                     preview deleting this mlrun (+ its test in dotfiles);
+                     add --yes to delete (git rm if tracked) and print follow-ups
   --dry-run          print the command that would run, then exit
   -h, --help         show this help
 
 Env: MLRUN_ARGS (extra Slurm flags), MLRUN_VERBOSE=1 (loud uv sync),
-     MLRUN_CLUSTER (override detection: lair|quartz|bigred200|local).
+     MLRUN_CLUSTER (override detection: lair|quartz|bigred200|local),
+     MLRUN_DISABLE=1 (bypass everything: exec <command> as-is).
 
 Example: mlrun --gpu H100:1 python scripts/smoke_test.py
 EOF
@@ -35,9 +43,9 @@ EOF
 
 die() { echo "mlrun: $*" >&2; exit 2; }
 
-self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
 
-batch=0 dry_run=0 no_gpu=0 in_job=0 dev=0
+batch=0 dry_run=0 no_gpu=0 in_job=0 dev=0 clean=0 clean_all=0 remove=0 yes=0
 gpu="" partition="" root="""" cpus=8 mem=64G time=1:00:00
 while (($#)); do
   case $1 in
@@ -46,6 +54,10 @@ while (($#)); do
     --dry-run) dry_run=1 ;;
     --no-gpu) no_gpu=1 ;;
     --dev) dev=1 ;;
+    --clean) clean=1 ;;
+    --clean-all) clean_all=1 ;;
+    --remove|--uninstall) remove=1 ;;
+    --yes) yes=1 ;;
     --_in-job) in_job=1 ;;
     --gpu|--cpus|--mem|--time|--partition|--project)
       (($# >= 2)) || die "$1 needs a value"
@@ -60,19 +72,50 @@ while (($#)); do
   esac
   shift
 done
-(($#)) || { usage >&2; exit 2; }
+run() {  # print under --dry-run, otherwise exec
+  if ((dry_run)); then printf '%q ' "$@"; echo; exit 0; fi
+  exec "$@"
+}
+wipe() {  # rm -rf "$@" and report $1 (only report under --dry-run)
+  if ((dry_run)); then echo "mlrun: would remove $*"; return; fi
+  local msg="$1 not found"; [[ -e $1 ]] && msg="removed $1"
+  rm -rf "$@"; echo "mlrun: $msg"
+}
+tiny() {  # tiny CPU-only lair job re-invoking ourselves for housekeeping
+  local extra; read -ra extra <<<"${MLRUN_ARGS:-}"
+  run srun -A cogneuroai -c 1 --mem=1G -t 0:05:00 ${extra[@]+"${extra[@]}"} "$self" --_in-job "$@"
+}
 
-if [[ -z $root ]]; then  # nearest uv.lock above $PWD, else the repo holding scripts/mlrun
-  d=$PWD
-  while [[ ! -f $d/uv.lock && $d != / ]]; do d=$(dirname "$d"); done
-  if [[ -f $d/uv.lock ]]; then root=$d
-  elif [[ $(basename "$(dirname "$self")") == scripts && -f $(dirname "$(dirname "$self")")/uv.lock ]]; then
-    root=$(dirname "$(dirname "$self")")
-  else die "no uv.lock found in $PWD or parents (pass --project <dir> or run uv lock)"
+if [[ ${MLRUN_DISABLE:-0} == 1 ]] && (($#)); then run "$@"; fi  # instant bypass
+
+if ((remove)); then
+  repo=$(git -C "$(dirname "$self")" rev-parse --show-toplevel 2>/dev/null || true)
+  files=("$self") rels=()
+  [[ -n $repo && $self == "$repo/bin/mlrun" && -f $repo/tests/test_mlrun.sh ]] &&
+    files+=("$repo/tests/test_mlrun.sh")
+  doit=$((yes && !dry_run))
+  if ((doit)); then echo "mlrun: removing:"; else echo "mlrun: --remove would run:"; fi
+  for f in "${files[@]}"; do
+    rel=${f#"$repo"/}
+    if [[ -n $repo ]] && git -C "$repo" ls-files --error-unmatch "$rel" >/dev/null 2>&1; then
+      cmd=(git -C "$repo" rm -f -q "$rel") rels+=("$rel")
+    else
+      cmd=(rm -f "$f")
+    fi
+    printf '  '; printf '%q ' "${cmd[@]}"; echo
+    if ((doit)); then "${cmd[@]}"; fi
+  done
+  echo "Then:"
+  if ((${#rels[@]})); then
+    printf '  '; printf '%q ' git -C "$repo" commit -m "Remove mlrun" -- "${rels[@]}"
+    printf '&& '; printf '%q ' git -C "$repo" push; echo
   fi
+  echo "  git -C ~/agent-config revert 7ed4cc8 && make -C ~/agent-config install"
+  ((doit)) || echo "Re-run with --remove --yes to execute."
+  exit 0
 fi
-root=$(cd "$root" 2>/dev/null && pwd) || die "--project $root: no such directory"
-[[ -f $root/uv.lock ]] || die "no uv.lock in $root"
+
+(($# || clean || clean_all)) || { usage >&2; exit 2; }
 [[ -n ${SLURM_JOB_ID:-} || -n ${SLURMD_NODENAME:-} ]] && in_job=1
 
 cluster=${MLRUN_CLUSTER:-}
@@ -87,13 +130,34 @@ case $(printf %s "$cluster" | tr "[:upper:]" "[:lower:]") in
   *) cluster=local ;;
 esac
 
-run() {  # print under --dry-run, otherwise exec
-  if ((dry_run)); then printf '%q ' "$@"; echo; exit 0; fi
-  exec "$@"
-}
+if ((clean_all)); then
+  [[ $cluster == lair ]] ||
+    { echo "mlrun: --clean-all does nothing on $cluster (only lair keeps venvs in /scratch/local)"; exit 0; }
+  ((in_job)) || tiny --clean-all
+  wipe "/scratch/local/$USER/venvs"; exit 0
+fi
+if ((clean && !$#)) && [[ $cluster == quartz || $cluster == bigred200 ]]; then
+  echo "mlrun: nothing to clean on $cluster: per-job /tmp venvs are removed when each job exits"
+  exit 0
+fi
+
+if [[ -z $root ]]; then  # nearest uv.lock above $PWD, else the repo holding scripts/mlrun
+  d=$PWD
+  while [[ ! -f $d/uv.lock && $d != / ]]; do d=$(dirname "$d"); done
+  if [[ -f $d/uv.lock ]]; then root=$d
+  elif [[ $(basename "$(dirname "$self")") == scripts && -f $(dirname "$(dirname "$self")")/uv.lock ]]; then
+    root=$(dirname "$(dirname "$self")")
+  else die "no uv.lock found in $PWD or parents (pass --project <dir> or run uv lock)"
+  fi
+fi
+root=$(cd "$root" 2>/dev/null && pwd) || die "--project $root: no such directory"
+[[ -f $root/uv.lock ]] || die "no uv.lock in $root"
 
 # ---- login node: submit and re-invoke ourselves inside the job ----------------
 if ((!in_job)) && [[ $cluster != local ]]; then
+  if ((clean && !$#)); then  # lair only (quartz/bigred200 exited above)
+    if ((dev)); then tiny --project "$root" --clean --dev; else tiny --project "$root" --clean; fi
+  fi
   case $cluster in
     lair) slurm=(-A cogneuroai) gpu_flag="--gres=gpu:${gpu:-L40S:1}"
           [[ -n $partition ]] && slurm+=(-p "$partition") ;;
@@ -108,6 +172,7 @@ if ((!in_job)) && [[ $cluster != local ]]; then
   inner=("$self" --_in-job --project "$root")
   ((no_gpu)) && inner+=(--no-gpu)
   ((dev)) && inner+=(--dev)
+  ((clean)) && inner+=(--clean)
   inner+=(-- "$@")
 
   if ((batch)); then
@@ -123,6 +188,7 @@ fi
 
 # ---- local (no supported cluster, not in a job) -----------------------------
 if ((!in_job)); then
+  if ((clean)); then wipe "$root/.venv"; (($#)) || exit 0; fi
   run uv run --project "$root" "$@"
 fi
 
@@ -164,6 +230,9 @@ if [[ -z ${HF_TOKEN:-} && -z ${HF_TOKEN_PATH:-} ]]; then
 fi
 
 venv=${UV_PROJECT_ENVIRONMENT:-$root/.venv}
+if ((clean && !cleanup)); then  # rebuild fresh from cache (/tmp venvs are fresh anyway)
+  wipe "$venv" "$venv.lock"; (($#)) || exit 0
+fi
 sync=(uv sync --frozen)
 ((dev)) || sync+=(--no-dev)
 sync+=(--project "$root")
