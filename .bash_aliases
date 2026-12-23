@@ -191,3 +191,15 @@ llamatunnel () {
     echo "tunnel failed - log:"; cat /tmp/llamatunnel.log; rm -f /tmp/llamatunnel.pid
   fi
 }
+
+# download magnet link from Wayland clipboard without Bash splitting on `&`
+rqmag () {
+  local link
+  link="$(wl-paste -n -t text)" || return 1
+  link="${link%$'\r'}"
+  if [[ "$link" != magnet:\?* || "$link" == *[[:space:]]* ]]; then
+    echo "rqmag: clipboard does not contain a magnet link" >&2
+    return 2
+  fi
+  rqdl "$@" "$link"
+}

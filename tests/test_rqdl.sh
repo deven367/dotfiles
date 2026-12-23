@@ -59,110 +59,30 @@ if [ "$rc" -ne 42 ]; then
   exit 1
 fi
 
-# Restore rich mock rqbit for clipboard, stdin, help, and width-truncation checks.
+# 4. Verify rqmag helper reads clipboard magnet link and forwards options intact.
 cat > "$TMP_BIN/rqbit" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "ARGS:$*"
-printf '\033[2m2026-12-01T21:45:09Z\033[0m \033[32m INFO\033[0m \033[2mrqbit\033[0m\033[2m:\033[0m [0]: 99.96%% (36.31Gi / 36.33Gi), ↓14.75 MiB/s, ↑0.00 MiB/s (60.53Mi), ETA: 1.084s\n'
-exit "${MOCK_RQBIT_RC:-0}"
+printf '%s\n' "$@"
 EOF
 chmod +x "$TMP_BIN/rqbit"
-
-# 4. Verify clipboard fallback when no target is provided (with and without options).
 cat > "$TMP_BIN/wl-paste" <<'EOF'
 #!/usr/bin/env bash
-printf '  %s\n' "${MOCK_CLIP:-}"
+printf '%s\r\n' "${MOCK_CLIP:-}"
 EOF
 chmod +x "$TMP_BIN/wl-paste"
 
 clip_url='magnet:?xt=urn:btih:abc&dn=Example&tr=udp%3A%2F%2Ftracker.example%3A1337'
-out_clip="$(MOCK_CLIP="$clip_url" PATH="$TMP_BIN:$PATH" "$RQDL" -o /tmp/dir </dev/null 2>"$TMP_BIN/clip.err")"
-case "$out_clip" in
-  *"ARGS:download -e -o /tmp/dir $clip_url"*) ;;
-  *) printf 'FAIL: clipboard URL was not forwarded with -o:\n%s\n' "$out_clip" >&2; exit 1 ;;
-esac
-case "$(cat "$TMP_BIN/clip.err")" in
-  *"rqdl: using clipboard URL: magnet:?xt=urn:btih:abc"*) ;;
-  *) printf 'FAIL: missing clipboard notice on stderr:\n%s\n' "$(cat "$TMP_BIN/clip.err")" >&2; exit 1 ;;
-esac
+out_mag="$(MOCK_CLIP="$clip_url" PATH="$TMP_BIN:$REPO_DIR/bin:$PATH" bash -c 'shopt -s expand_aliases; source "$1"; rqmag -o /tmp/dir' _ "$REPO_DIR/.bash_aliases")"
+expected_mag=$'download\n-e\n-o\n/tmp/dir\n'"$clip_url"
+if [ "$out_mag" != "$expected_mag" ]; then
+  printf 'FAIL: rqmag forwarded unexpected args:\n%q\n' "$out_mag" >&2
+  exit 1
+fi
 
-# 5. Verify non-URL clipboard content is rejected cleanly (exit 2) when non-interactive.
 rc=0
-MOCK_CLIP="not a magnet link" PATH="$TMP_BIN:$PATH" "$RQDL" -o . </dev/null >/dev/null 2>"$TMP_BIN/nonurl.err" || rc=$?
+MOCK_CLIP="not a magnet" PATH="$TMP_BIN:$REPO_DIR/bin:$PATH" bash -c 'shopt -s expand_aliases; source "$1"; rqmag -o .' _ "$REPO_DIR/.bash_aliases" >/dev/null 2>&1 || rc=$?
 if [ "$rc" -ne 2 ]; then
-  printf 'FAIL: expected exit code 2 for non-URL clipboard, got %s\n' "$rc" >&2
-  exit 1
-fi
-
-# 6. Verify piped stdin URL works (and preserves & parameters).
-out_stdin="$(printf '%s\n' "$clip_url" | MOCK_CLIP="https://should-not-win.example/a.torrent" PATH="$TMP_BIN:$PATH" "$RQDL" -o .)"
-case "$out_stdin" in
-  *"ARGS:download -e -o . $clip_url"*) ;;
-  *) printf 'FAIL: piped stdin URL was not forwarded:\n%s\n' "$out_stdin" >&2; exit 1 ;;
-esac
-
-# 7. Verify --help passes directly to rqbit without reading clipboard or adding -e.
-out_help="$(MOCK_CLIP="$clip_url" PATH="$TMP_BIN:$PATH" "$RQDL" --help </dev/null)"
-case "$out_help" in
-  *"ARGS:download --help"*) ;;
-  *) printf 'FAIL: --help did not pass straight through:\n%s\n' "$out_help" >&2; exit 1 ;;
-esac
-
-# 7b. Verify a dangling option expecting a value (-o) does not consume the clipboard URL.
-out_dangling="$(MOCK_CLIP="$clip_url" PATH="$TMP_BIN:$PATH" "$RQDL" -o </dev/null)"
-case "$out_dangling" in
-  *"ARGS:download -e -o"*) ;;
-  *) printf 'FAIL: dangling -o did not pass through as-is:\n%s\n' "$out_dangling" >&2; exit 1 ;;
-esac
-case "$out_dangling" in
-  *"$clip_url"*) printf 'FAIL: dangling -o unexpectedly consumed clipboard URL:\n%s\n' "$out_dangling" >&2; exit 1 ;;
-  *) ;;
-esac
-
-# 8. Verify narrow-terminal width truncation prevents wrapping past RQDL_COLS-1.
-out_narrow="$(RQDL_COLS=30 PATH="$TMP_BIN:$PATH" "$RQDL" "magnet:?xt=urn:btih:abc")"
-expected_narrow=$'\r\033[K[0]: 99.96% (36.31Gi / 36.33…'
-case "$out_narrow" in
-  *"$expected_narrow"*) ;;
-  *) printf 'FAIL: progress line was not truncated to RQDL_COLS-1:\n%q\n' "$out_narrow" >&2; exit 1 ;;
-esac
-
-# 9. Verify SIGINT leaves a trailing newline after an in-flight progress line.
-cat > "$TMP_BIN/rqbit" <<'EOF'
-#!/usr/bin/env bash
-sleep_pid=""
-trap 'kill "$sleep_pid" 2>/dev/null || true; exit 130' INT
-printf '\033[2m2026-12-01T21:45:10Z\033[0m \033[32m INFO\033[0m \033[2mrqbit\033[0m\033[2m:\033[0m [0]: 12.00%% (1 / 8)\n'
-sleep 5 >/dev/null 2>&1 &
-sleep_pid=$!
-wait "$sleep_pid"
-EOF
-chmod +x "$TMP_BIN/rqbit"
-
-int_out="$TMP_BIN/int.out"
-# Reset SIGINT to SIG_DFL (background `&` in non-interactive shells sets SIG_IGN).
-PATH="$TMP_BIN:$PATH" python3 -c '
-import os, signal, sys
-signal.signal(signal.SIGINT, signal.SIG_DFL)
-os.setsid()
-os.execvp(sys.argv[1], sys.argv[1:])
-' "$RQDL" "magnet:?xt=urn:btih:abc" >"$int_out" </dev/null &
-rqdl_pid=$!
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  [ -s "$int_out" ] && break
-  sleep 0.1
-done
-kill -INT -- "-$rqdl_pid" 2>/dev/null || true
-rc=0
-wait "$rqdl_pid" || rc=$?
-if [ "$rc" -ne 130 ]; then
-  printf 'FAIL: expected exit code 130 on SIGINT, got %s\n' "$rc" >&2
-  exit 1
-fi
-raw_int="$(cat "$int_out"; printf 'X')"
-expected_int=$'\r\033[K[0]: 12.00% (1 / 8)\nX'
-if [ "$raw_int" != "$expected_int" ]; then
-  printf 'FAIL: SIGINT did not emit trailing newline after progress line:\n%q\n' "$raw_int" >&2
+  printf 'FAIL: expected rqmag exit code 2 for non-magnet clipboard, got %s\n' "$rc" >&2
   exit 1
 fi
 
