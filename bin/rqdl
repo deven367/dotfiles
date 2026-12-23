@@ -1,24 +1,195 @@
 #!/usr/bin/env bash
 # Single-line progress wrapper around `rqbit download -e`.
-# Usage: rqdl [rqbit download options] <magnet|torrent|url>...
+# Usage: rqdl [rqbit download options] [magnet|torrent|url...]
+# If no target is passed, reads a magnet/http(s) URL from stdin (when piped),
+# the clipboard (wl-paste / pbpaste / xclip), or an interactive prompt—avoiding
+# shell `&` splitting on unquoted magnet links.
 
-RUST_LOG="${RUST_LOG:-rqbit=info,error}" rqbit download -e "$@" 2>&1 | awk '
-  {
-    clean = $0
-    gsub(/\033\[[0-9;]*m/, "", clean)
-  }
-  clean ~ /INFO rqbit: \[[0-9]+\](:| initializing)/ {
-    sub(/.*INFO rqbit: /, "", clean)
-    printf "\r\033[K%s", clean
-    fflush()
-    in_prog = 1
-    next
-  }
-  {
-    if (in_prog) { printf "\n"; in_prog = 0 }
-    print
-    fflush()
-  }
-  END { if (in_prog) printf "\n" }
-'
+args=("$@")
+has_target=0
+passthrough_help=0
+
+i=0
+while (( i < ${#args[@]} )); do
+  arg="${args[i]}"
+  case "$arg" in
+    -h|--help)
+      passthrough_help=1
+      break
+      ;;
+    --)
+      if (( i + 1 < ${#args[@]} )); then
+        has_target=1
+      fi
+      break
+      ;;
+    -o|--output-folder|-s|--sub-folder|-r|--filename-re|--initial-peers)
+      if (( i + 1 >= ${#args[@]} )); then
+        # Let rqbit report the missing option value instead of supplying a URL.
+        has_target=1
+        break
+      fi
+      (( i += 2 ))
+      continue
+      ;;
+    --output-folder=*|--sub-folder=*|--filename-re=*|--initial-peers=*|-o?*|-s?*|-r?*)
+      ;;
+    -l|--list|--overwrite|-e|--exit-on-finish|--disable-http-api|--upnp-port-forward)
+      ;;
+    -*)
+      if [[ "$arg" =~ ^-[leosr]+[osr]$ ]]; then
+        if (( i + 1 >= ${#args[@]} )); then
+          has_target=1
+          break
+        fi
+        (( i += 2 ))
+        continue
+      fi
+      ;;
+    *)
+      has_target=1
+      ;;
+  esac
+  (( i += 1 ))
+done
+
+if (( passthrough_help )); then
+  exec rqbit download "${args[@]}"
+fi
+
+trim_ws() {
+  local s="$1"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+is_url() {
+  local s="$1"
+  [[ -n "$s" && "$s" != *$'\n'* ]] || return 1
+  case "$s" in
+    [Mm][Aa][Gg][Nn][Ee][Tt]:*|[Hh][Tt][Tt][Pp]://*|[Hh][Tt][Tt][Pp][Ss]://*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+read_clipboard() {
+  local out=""
+  if command -v wl-paste >/dev/null 2>&1 && out="$(wl-paste --no-newline 2>/dev/null)" && [[ -n "$out" ]]; then
+    printf '%s' "$out"
+    return 0
+  fi
+  if command -v pbpaste >/dev/null 2>&1 && out="$(pbpaste 2>/dev/null)" && [[ -n "$out" ]]; then
+    printf '%s' "$out"
+    return 0
+  fi
+  if command -v xclip >/dev/null 2>&1 && out="$(xclip -o -selection clipboard 2>/dev/null)" && [[ -n "$out" ]]; then
+    printf '%s' "$out"
+    return 0
+  fi
+  return 1
+}
+
+if (( ! has_target )); then
+  target=""
+  from_clip=0
+  if [[ ! -t 0 ]]; then
+    IFS= read -r stdin_line || true
+    target="$(trim_ws "${stdin_line:-}")"
+  fi
+  if [[ -z "$target" ]]; then
+    clip_raw="$(read_clipboard || true)"
+    clip_trimmed="$(trim_ws "$clip_raw")"
+    if is_url "$clip_trimmed"; then
+      target="$clip_trimmed"
+      from_clip=1
+    fi
+  fi
+  if [[ -z "$target" && -t 0 ]]; then
+    printf 'Magnet / torrent URL or path: ' >&2
+    IFS= read -r prompt_line || { printf '\n' >&2; exit 130; }
+    target="$(trim_ws "${prompt_line:-}")"
+  fi
+  if [[ -z "$target" ]]; then
+    printf 'Usage: rqdl [rqbit download options] [magnet|torrent|url...]\n' >&2
+    printf "Tip: copy a magnet/URL to the clipboard and run \`rqdl\`, or quote it: \`rqdl 'magnet:?...'\`.\n" >&2
+    exit 2
+  fi
+  if (( from_clip )); then
+    preview="$target"
+    if (( ${#preview} > 80 )); then
+      preview="${preview:0:77}..."
+    fi
+    printf 'rqdl: using clipboard URL: %s\n' "$preview" >&2
+  fi
+  args+=("$target")
+fi
+
+is_tty=0
+default_cols=0
+if [[ -t 1 ]]; then
+  is_tty=1
+  default_cols="$(tput cols 2>/dev/null || printf '%s' "${COLUMNS:-0}")"
+  [[ "$default_cols" =~ ^[0-9]+$ ]] || default_cols=0
+fi
+
+fixed_cols=0
+if [[ "${RQDL_COLS:-}" =~ ^[1-9][0-9]*$ ]]; then
+  fixed_cols="$RQDL_COLS"
+fi
+
+on_term() {
+  local sig="$1"
+  [[ -t 1 ]] && printf '\n'
+  trap - "$sig"
+  kill -s "$sig" "$$"
+}
+trap 'on_term TERM' TERM
+trap 'on_term HUP' HUP
+
+# Ignore SIGINT in awk so rqbit handles Ctrl-C first and closes stdout;
+# awk then hits EOF and runs END { if (in_prog) printf "\n" } cleanly.
+RUST_LOG="${RUST_LOG:-rqbit=info,error}" rqbit download -e "${args[@]}" 2>&1 | (
+  trap '' INT
+  exec awk -v is_tty="$is_tty" -v default_cols="$default_cols" -v fixed_cols="$fixed_cols" '
+    function get_cols(    cmd, line, n, parts) {
+      if (fixed_cols > 0) return fixed_cols
+      if (!is_tty) return 0
+      cmd = "stty size </dev/tty 2>/dev/null"
+      if ((cmd | getline line) > 0) {
+        close(cmd)
+        n = split(line, parts, /[[:space:]]+/)
+        if (n >= 2 && parts[2] + 0 > 0) return parts[2] + 0
+      } else {
+        close(cmd)
+      }
+      return default_cols + 0
+    }
+    {
+      clean = $0
+      gsub(/\033\[[0-9;]*m/, "", clean)
+    }
+    clean ~ /INFO rqbit: \[[0-9]+\](:| initializing)/ {
+      sub(/.*INFO rqbit: /, "", clean)
+      cols = get_cols()
+      if (cols > 0) {
+        max = (cols > 1) ? cols - 1 : 1
+        if (length(clean) > max) {
+          if (max >= 2) clean = substr(clean, 1, max - 1) "…"
+          else clean = substr(clean, 1, 1)
+        }
+      }
+      printf "\r\033[K%s", clean
+      fflush()
+      in_prog = 1
+      next
+    }
+    {
+      if (in_prog) { printf "\n"; in_prog = 0 }
+      print
+      fflush()
+    }
+    END { if (in_prog) printf "\n" }
+  '
+)
 exit "${PIPESTATUS[0]}"
