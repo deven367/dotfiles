@@ -1,42 +1,45 @@
-# dotfiles
+# dotfiles — `luddy` branch
 
-Personal setup for macOS (zsh + bash). Shell config, CLI scripts, and a
-bootstrap script. Everything in `~` is a symlink into this repo, so this
-repo is the single source of truth — edit here, commit, and the live
-files follow.
+Shell setup for the IU Luddy unified Linux GPU servers `al`, `bl`, `cl`,
+and `dl` (zsh, no Slurm). All four share the NFS home `/u/demistry`, so one
+install covers every host. Everything in `~` is a symlink into this repo —
+edit here, commit, and the live files follow.
 
 ## Layout
 
 | Path | Role |
 |---|---|
-| `setup.sh` | interactive, idempotent bootstrap |
-| `.zshenv` | env for every zsh (sources `config/zsh/env.zsh`) |
-| `.zprofile` | login shells: brew shellenv, then re-applies `~/.pybin` |
+| `setup.sh` | idempotent bootstrap; prompts only on a TTY |
+| `.zshenv` | env for every zsh (sources `config/zsh/env.zsh`, exports `BASH_ENV`) |
 | `.env.sh` | `BASH_ENV` for non-interactive bash |
-| `config/zsh/env.zsh` | **shared environment** for zsh + bash: PATH (idempotent), tool flags, keys |
+| `config/zsh/env.zsh` | **shared environment**: PATH, CUDA, keys, cache dirs |
 | `.bash_aliases` | aliases/functions shared by zsh and bash |
-| `bin/` | CLI scripts (chat-*, helpers); `~/bin` symlinks here |
-| `.secrets.example` | template for `~/.secrets` — copy, fill, `chmod 600` |
+| `bin/` | CLI scripts; `~/bin` symlinks here |
+| `tests/test_env.sh` | bash/zsh check of `env.zsh` (PATH order, idempotency) |
+| `.secrets.example` | template for `~/.secrets` (600) |
 
-The Python default is the system interpreter: `~/.pybin` shims shadow
-Homebrew's `python3`/`pip3`. Keys live in `~/.secrets` (600), sourced by
-`env.zsh` for every shell.
+## Storage
 
-## First-time setup
+`/u/demistry` is a 10 GB, backed-up home: configs only. `env.zsh` sets:
 
-Prerequisites: git, Homebrew (macOS). Keys are **never** in this repo.
+- `HF_HOME=/scratch/demistry/.cache/huggingface` — no quota, but purged
+  after a month without access (falls back to `/nobackup` if missing).
+- `XDG_CACHE_HOME`, `PIP_CACHE_DIR`, `UV_CACHE_DIR`, `TORCH_HOME`,
+  `TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR` under host-local
+  `/var/tmp/demistry/.cache` (700), plus `UV_LINK_MODE=copy`.
+- `PATH`: `~/.local/bin`, `~/bin`, then `/usr/local/cuda-12.8/bin` first.
+
+Keep repos and persistent data in `/nobackup/demistry`.
+
+## Setup
 
 ```sh
-cd ~
-git clone https://github.com/deven367/dotfiles
-chmod +x dotfiles/setup.sh
+cd ~ && git clone https://github.com/deven367/dotfiles
+git -C dotfiles checkout luddy
 bash dotfiles/setup.sh
 ```
-
-Then: `vim ~/.secrets` (fill in keys, `chmod 600`), open a new shell.
 
 ## Secrets policy
 
 - Real API keys go in `~/.secrets` only — this repo is **public**.
-- `~/.secrets` is git-ignored and 600-perm; `.secrets.example` is the committed template.
 - Rotate any key that ever lands in a commit, PR, or issue.

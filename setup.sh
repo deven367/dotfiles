@@ -1,9 +1,11 @@
 #!/bin/bash
-# Bootstrap for deven367/dotfiles. Interactive; safe to re-run (idempotent).
-# macOS-oriented: expects Homebrew, git, and a zsh or bash shell.
+# Bootstrap for deven367/dotfiles, `luddy` branch (IU Luddy GPU servers
+# al/bl/cl/dl; /u/demistry is a shared 10 GB NFS home). Safe to re-run
+# (idempotent). Optional steps prompt only on a TTY; non-interactive runs
+# (e.g. `ssh al bash ~/dotfiles/setup.sh`) do just the core linking.
 
 say()  { printf '\n== %s ==\n' "$*"; }
-ask()  { local a; printf '%s [y/N]: ' "$1"; read -r a; [[ $a == [yY]* ]]; }
+ask()  { local a; [ -t 0 ] || return 1; printf '%s [y/N]: ' "$1"; read -r a; [[ $a == [yY]* ]]; }
 link() { mkdir -p "$(dirname "$2")"; ln -sfn "$1" "$2"; echo "  linked $2 -> $1"; }
 
 say "Linking shell configs"
@@ -16,31 +18,28 @@ link "$HOME/dotfiles/config/zsh/env.zsh" "$HOME/.config/zsh/env.zsh"
 
 say "Secrets"
 if [ -f "$HOME/.secrets" ]; then
-    echo "  ~/.secrets exists (leave as is)"
+    chmod 600 "$HOME/.secrets"
+    echo "  ~/.secrets exists (kept, chmod 600)"
 else
-    cp "$HOME/dotfiles/.secrets.example" "$HOME/.secrets" && chmod 600 "$HOME/.secrets"
-    echo "  created ~/.secrets from template — FILL IN THE KEYS, then chmod 600"
+    (umask 077 && cp "$HOME/dotfiles/.secrets.example" "$HOME/.secrets")
+    echo "  created ~/.secrets from template — FILL IN THE KEYS"
 fi
 
-say "Python default (system interpreter via ~/.pybin shims)"
-mkdir -p "$HOME/.pybin"
-ln -sfn /usr/bin/python3 "$HOME/.pybin/python3"
-ln -sfn /usr/bin/pip3 "$HOME/.pybin/pip3"
-printf '#!/bin/sh\nexec -a python3 /usr/bin/python3 "$@"\n' > "$HOME/.pybin/python"
-printf '#!/bin/sh\nexec -a pip3 /usr/bin/pip3 "$@"\n' > "$HOME/.pybin/pip"
-chmod +x "$HOME/.pybin/python" "$HOME/.pybin/pip"
-echo "  ~/.pybin: python/python3 -> /usr/bin/python3, pip/pip3 -> /usr/bin/pip3"
+say "Interactive bash (~/.bashrc)"
+# zsh is the login shell; this keeps interactive bash on the same env.
+# env.zsh also sources ~/.secrets. Appended once, guarded by a marker.
+if grep -q '>>> dotfiles (luddy) >>>' "$HOME/.bashrc" 2>/dev/null; then
+    echo "  ~/.bashrc already configured"
+else
+    cat >> "$HOME/.bashrc" <<'RC'
 
-if ask "setup miniforge (conda)?"; then
-    say "Miniforge"
-    curl -fL -O "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-$(uname)-$(uname -m).sh"
-    bash "Miniforge3-$(uname)-$(uname -m).sh"
-    rm -f "Miniforge3-$(uname)-$(uname -m).sh"
-fi
-
-if ask "create conda 'torch' env (python 3.10)?"; then
-    say "conda torch env"
-    conda create -yn torch python=3.10
+# >>> dotfiles (luddy) >>>
+export BASH_ENV="$HOME/.env.sh"
+[ -f "$HOME/.config/zsh/env.zsh" ] && . "$HOME/.config/zsh/env.zsh"
+[ -f "$HOME/.bash_aliases" ] && . "$HOME/.bash_aliases"
+# <<< dotfiles (luddy) <<<
+RC
+    echo "  appended dotfiles block to ~/.bashrc"
 fi
 
 if ask "install/configure vim (amix/vimrc)?"; then
@@ -59,13 +58,7 @@ if ask "install/configure tmux (gpakosz/.tmux)?"; then
     ln -sfn "$HOME/.tmux/.tmux.conf" "$HOME/.tmux.conf"
 fi
 
-if ask "download yt-dlp to ~/bin?"; then
-    say "yt-dlp"
-    curl -fL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o "$HOME/bin/yt-dlp"
-    chmod a+rx "$HOME/bin/yt-dlp"
-fi
-
-if [ "$SHELL" = "/bin/zsh" ] && ask "install/configure oh-my-zsh?"; then
+if [ "${SHELL##*/}" = zsh ] && ask "install/configure oh-my-zsh?"; then
     say "oh-my-zsh"
     if [ ! -d "$HOME/.oh-my-zsh" ]; then
         sh -c "$(curl -fsSL https://raw.github.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
