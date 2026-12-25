@@ -42,6 +42,22 @@ RC
     echo "  appended dotfiles block to ~/.bashrc"
 fi
 
+say "Login bash (~/.bash_profile)"
+# ~/.bashrc returns early when non-interactive, so `bash -l -c ...` needs
+# the shared env from here too.
+if grep -q '>>> dotfiles (luddy) >>>' "$HOME/.bash_profile" 2>/dev/null; then
+    echo "  ~/.bash_profile already configured"
+else
+    cat >> "$HOME/.bash_profile" <<'RC'
+
+# >>> dotfiles (luddy) >>>
+export BASH_ENV="$HOME/.env.sh"
+[ -f "$HOME/.env.sh" ] && . "$HOME/.env.sh"
+# <<< dotfiles (luddy) <<<
+RC
+    echo "  appended dotfiles block to ~/.bash_profile"
+fi
+
 if ask "install/configure vim (amix/vimrc)?"; then
     say "vim"
     if [ ! -d "$HOME/.vim_runtime" ]; then
