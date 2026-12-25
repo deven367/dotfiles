@@ -15,6 +15,7 @@ changing its scope. Do not treat a task request alone as plan approval.
 | `quartz` | Quartz Slurm cluster | bash |
 | `bigred200` | Big Red 200 Slurm cluster | bash |
 | `lair` | Lair Slurm cluster | zsh |
+| `luddy` | Luddy GPU servers `al`/`bl`/`cl`/`dl` (shared `/u/demistry`, no Slurm) | zsh |
 
 These branches intentionally diverge. Preserve each environment's settings
 and files. Do not merge `main` wholesale into cluster branches or overwrite
